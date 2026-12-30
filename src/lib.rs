@@ -19,6 +19,7 @@ use anyhow::Result;
 use mcpg_plugin_protocol::{
     GateDecision, PluginClass, PluginContext, PluginManifest, ToolGatePlugin, async_trait,
     payment::{PaymentAwarePlugin, PaymentCapability, PaymentCategory, PaymentProtocol},
+    redact::REDACTED,
 };
 use mcpg_plugin_sdk::declare_plugin;
 use mcpg_plugin_sdk::ffi::SyncToolGate;
@@ -312,7 +313,11 @@ impl X402PaymentPlugin {
                     response.remote_addr(),
                     false,
                 ) {
-                    warn!(url = %verify_url, error = %e, "x402 facilitator DNS rebinding blocked");
+                    warn!(
+                        url = %host_of(&verify_url),
+                        error = %e,
+                        "x402 facilitator DNS rebinding blocked"
+                    );
                     return VerifyResult::Failed(format!("x402 facilitator SSRF blocked: {e}"));
                 }
                 let status = response.status().as_u16();
@@ -359,6 +364,9 @@ impl X402PaymentPlugin {
                         }
                     }
                     Err(e) => {
+                        // The text goes to the caller, as the one below: no
+                        // address of the facilitator in it.
+                        let e = e.without_url();
                         warn!(
                             tool_name = %tool_name,
                             error = %e,
@@ -369,9 +377,10 @@ impl X402PaymentPlugin {
                 }
             }
             Err(e) => {
+                let e = e.without_url();
                 warn!(
                     tool_name = %tool_name,
-                    facilitator = %self.facilitator_url,
+                    facilitator = %host_of(&self.facilitator_url),
                     error = %e,
                     "x402 facilitator request failed"
                 );
@@ -571,6 +580,20 @@ impl PaymentAwarePlugin for X402PaymentPlugin {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// The scheme, host and port of `url`, for a log line: its path and its query
+/// can hold a secret. With an `@` behind the host, a password that is not
+/// encoded ended the authority, and the host is a part of the sign-in.
+fn host_of(url: &str) -> String {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return REDACTED.to_owned();
+    };
+    let behind = [Some(url.path()), url.query(), url.fragment()];
+    if behind.iter().flatten().any(|part| part.contains('@')) {
+        return REDACTED.to_owned();
+    }
+    url.origin().ascii_serialization()
+}
 
 /// Map currency + chain to token contract address.
 /// Well-known USDC addresses on supported chains.
